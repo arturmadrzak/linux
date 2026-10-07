@@ -79,6 +79,15 @@ static const struct dell_xps_ec_data dell_xps13_9345_data = {
 	.profile_len = sizeof(dell_xps13_9345_thermistor_profile),
 };
 
+static const struct dell_xps_ec_data dell_latitude_7455_data = {
+	.therms = dell_xps13_9345_therms,
+	/* Latitude SYNB 0x0a disables TZ77 (sys_therm7, EC command 0x08). */
+	.num_therms = ARRAY_SIZE(dell_xps13_9345_therms) - 1,
+	/* Retain the imported profile pending Latitude-specific validation. */
+	.profile = dell_xps13_9345_thermistor_profile,
+	.profile_len = sizeof(dell_xps13_9345_thermistor_profile),
+};
+
 struct dell_xps_ec {
 	struct device *dev;
 	struct i2c_client *client;
@@ -277,6 +286,7 @@ static int dell_xps_ec_resume(struct device *dev)
 
 static const struct of_device_id dell_xps_ec_of_match[] = {
 	{ .compatible = "dell,xps13-9345-ec", .data = &dell_xps13_9345_data },
+	{ .compatible = "dell,latitude-7455-ec", .data = &dell_latitude_7455_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dell_xps_ec_of_match);
@@ -303,6 +313,6 @@ static struct i2c_driver dell_xps_ec_driver = {
 module_i2c_driver(dell_xps_ec_driver);
 
 MODULE_AUTHOR("Aleksandrs Vinarskis <alex@vinarskis.com>");
-MODULE_DESCRIPTION("Dell XPS 13 9345 Embedded Controller");
+MODULE_DESCRIPTION("Dell XPS 13 9345 and Latitude 7455 Embedded Controller");
 MODULE_LICENSE("GPL");
 MODULE_IMPORT_NS("IIO_CONSUMER");
