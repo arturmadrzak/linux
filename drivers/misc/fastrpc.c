@@ -29,6 +29,9 @@
 #include <linux/bitops.h>
 #include <linux/compiler.h>
 #include <linux/iopoll.h>
+#ifdef CONFIG_ARM64
+#include <asm/virt.h>
+#endif
 
 #define ADSP_DOMAIN_ID (0)
 #define MDSP_DOMAIN_ID (1)
@@ -2878,6 +2881,15 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 				"qcom,vmids", &vmids[0], 0, FASTRPC_MAX_VMIDS);
 	if (vmcount < 0)
 		vmcount = 0;
+#ifdef CONFIG_ARM64
+	/*
+	 * With Linux at EL2 there is no hypervisor to hand the remote heap
+	 * to, and the SCM call that would do it fails. Keep the memory with
+	 * HLOS, as the DSPs that the firmware started expect at EL2.
+	 */
+	else if (is_kernel_in_hyp_mode())
+		vmcount = 0;
+#endif
 	else if (!qcom_scm_is_available())
 		return -EPROBE_DEFER;
 
