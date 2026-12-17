@@ -154,15 +154,13 @@
 		pinctrl-0 = <&cam_indicator_en>;
 		pinctrl-names = "default";
 
-		led-camera-indicator {
+		camera_privacy_led: led-camera-indicator {
 			label = "white:camera-indicator";
 			function = LED_FUNCTION_INDICATOR;
 			color = <LED_COLOR_ID_WHITE>;
 			gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "none";
 			default-state = "off";
-			/* Reuse as a panic indicator until we get a "camera on" trigger */
-			panic-indicator;
 		};
 	};
 
@@ -829,6 +827,9 @@
 		avdd-supply = <&vreg_l7b_2p8>;
 		dvdd-supply = <&vreg_l7b_2p8>;
 		dovdd-supply = <&vreg_cam_1p8>;
+
+		leds = <&camera_privacy_led>;
+		led-names = "privacy";
 
 		port {
 			ov02e10_ep: endpoint {
