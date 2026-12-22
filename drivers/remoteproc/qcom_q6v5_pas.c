@@ -576,7 +576,7 @@ static int qcom_pas_attach(struct rproc *rproc)
 		goto disable_running;
 
 	if (stop_state || qcom_sysmon_shutdown_irq_state(pas->sysmon)) {
-		dev_info(pas->dev, "Subsystem found stop state set. Falling back to start.\n");
+		dev_info(pas->dev, "Subsystem found stop state set\n");
 		goto unroll_attach;
 	}
 
@@ -598,7 +598,8 @@ static int qcom_pas_attach(struct rproc *rproc)
 	return 0;
 
 unroll_attach:
-	pas->rproc->state = RPROC_OFFLINE;
+	if (rproc->ops->start)
+		rproc->state = RPROC_OFFLINE;
 	ret = -EINVAL;
 disable_running:
 	pas->q6v5.running = false;
@@ -641,6 +642,21 @@ static const struct rproc_ops qcom_pas_minidump_ops = {
 	.panic = qcom_pas_panic,
 	.coredump = qcom_pas_minidump,
 	.attach = qcom_pas_attach,
+};
+
+static int qcom_pas_stop_attached(struct rproc *rproc)
+{
+	struct qcom_pas *pas = rproc->priv;
+
+	/* Only tear down the Linux side of the attachment. */
+	pas->q6v5.running = false;
+
+	return 0;
+}
+
+static const struct rproc_ops qcom_pas_attach_only_ops = {
+	.attach = qcom_pas_attach,
+	.stop = qcom_pas_stop_attached,
 };
 
 static int qcom_pas_init_clock(struct qcom_pas *pas)
@@ -914,13 +930,15 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	struct device_node *node;
 	const char *fw_name, *dtb_fw_name = NULL;
 	const struct rproc_ops *ops = &qcom_pas_ops;
+	bool attach_only;
 	int ret;
 
 	desc = of_device_get_match_data(&pdev->dev);
 	if (!desc)
 		return -EINVAL;
 
-	if (!qcom_pas_is_available())
+	attach_only = of_property_present(pdev->dev.of_node, "qcom,broken-reset");
+	if (!attach_only && !qcom_pas_is_available())
 		return -EPROBE_DEFER;
 
 	fw_name = desc->firmware_name;
@@ -937,7 +955,9 @@ static int qcom_pas_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	if (desc->minidump_id)
+	if (attach_only)
+		ops = &qcom_pas_attach_only_ops;
+	else if (desc->minidump_id)
 		ops = &qcom_pas_minidump_ops;
 
 	rproc = devm_rproc_alloc(&pdev->dev, desc->sysmon_name, ops, fw_name, sizeof(*pas));
@@ -949,6 +969,8 @@ static int qcom_pas_probe(struct platform_device *pdev)
 
 	rproc->has_iommu = of_property_present(pdev->dev.of_node, "iommus");
 	rproc->auto_boot = desc->auto_boot;
+	if (attach_only)
+		rproc->recovery_disabled = true;
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
 
 	pas = rproc->priv;
@@ -1026,7 +1048,7 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (pas->dtb_pas_id)
 		pas->dtb_pas_ctx->use_tzmem = desc->needs_tzmem || rproc->has_iommu;
 
-	if (desc->early_boot)
+	if (attach_only || desc->early_boot)
 		pas->rproc->state = RPROC_DETACHED;
 
 	ret = qcom_pas_setup_tmd(pas, desc);

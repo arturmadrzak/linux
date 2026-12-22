@@ -1803,6 +1803,9 @@ static int rproc_boot_recovery(struct rproc *rproc)
 	struct device *dev = &rproc->dev;
 	int ret;
 
+	if (!rproc->ops->start)
+		return -EOPNOTSUPP;
+
 	ret = rproc_stop(rproc, true);
 	if (ret)
 		return ret;
@@ -1960,6 +1963,11 @@ int rproc_boot(struct rproc *rproc)
 
 		ret = rproc_attach(rproc);
 	} else {
+		if (!rproc->ops->start) {
+			ret = -EOPNOTSUPP;
+			goto downref_rproc;
+		}
+
 		dev_info(dev, "powering up %s\n", rproc->name);
 
 		/* load firmware */

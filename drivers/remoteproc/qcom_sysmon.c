@@ -546,8 +546,8 @@ static void sysmon_stop(struct rproc_subdev *subdev, bool crashed)
 	blocking_notifier_call_chain(&sysmon_notifiers, 0, (void *)&event);
 	mutex_unlock(&sysmon->state_lock);
 
-	/* Don't request graceful shutdown if we've crashed */
-	if (crashed)
+	/* Leave firmware running when Linux can only attach to it. */
+	if (crashed || !sysmon->rproc->ops->start)
 		return;
 
 	if (sysmon->ssctl_instance) {
