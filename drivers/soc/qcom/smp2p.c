@@ -60,7 +60,7 @@
  * @features:		features flag - currently unused
  * @local_pid:		processor id of sending end
  * @remote_pid:		processor id of receiving end
- * @total_entries:	number of entries - always SMP2P_MAX_ENTRY
+ * @total_entries:	capacity of the item
  * @valid_entries:	number of allocated entries
  * @flags:
  * @entries:		individual communication entries
@@ -78,7 +78,7 @@ struct smp2p_smem_item {
 	u32 flags;
 
 	struct {
-		u8 name[SMP2P_MAX_ENTRY_NAME];
+		char name[SMP2P_MAX_ENTRY_NAME];
 		u32 value;
 	} entries[SMP2P_MAX_ENTRY];
 } __packed;
@@ -274,7 +274,6 @@ static void qcom_smp2p_start_in(struct qcom_smp2p *smp2p)
 {
 	unsigned int smem_id = smp2p->smem_items[SMP2P_INBOUND];
 	unsigned int pid = smp2p->remote_pid;
-	char buf[SMP2P_MAX_ENTRY_NAME];
 	struct smp2p_smem_item *in;
 	struct smp2p_entry *entry;
 	unsigned int valid_entries;
@@ -294,8 +293,8 @@ static void qcom_smp2p_start_in(struct qcom_smp2p *smp2p)
 	valid_entries = qcom_smp2p_in_valid_entries(smp2p);
 	for (i = smp2p->valid_entries; i < valid_entries; i++) {
 		list_for_each_entry(entry, &smp2p->inbound, node) {
-			memcpy(buf, in->entries[i].name, sizeof(buf));
-			if (!strcmp(buf, entry->name)) {
+			if (!strncmp(in->entries[i].name, entry->name,
+				     SMP2P_MAX_ENTRY_NAME)) {
 				entry->value = (u32 __iomem *)&in->entries[i].value;
 				entry->last_value = readl(entry->value);
 				break;
@@ -311,7 +310,6 @@ static void qcom_smp2p_notify_in(struct qcom_smp2p *smp2p)
 	struct smp2p_entry *entry;
 	int irq_pin;
 	u32 status;
-	char buf[SMP2P_MAX_ENTRY_NAME];
 	unsigned int valid_entries;
 	u32 val;
 	int i;
@@ -322,8 +320,8 @@ static void qcom_smp2p_notify_in(struct qcom_smp2p *smp2p)
 	valid_entries = qcom_smp2p_in_valid_entries(smp2p);
 	for (i = smp2p->valid_entries; i < valid_entries; i++) {
 		list_for_each_entry(entry, &smp2p->inbound, node) {
-			memcpy(buf, in->entries[i].name, sizeof(buf));
-			if (!strcmp(buf, entry->name)) {
+			if (!strncmp(in->entries[i].name, entry->name,
+				     SMP2P_MAX_ENTRY_NAME)) {
 				entry->value = (u32 __iomem *)&in->entries[i].value;
 				break;
 			}
@@ -536,21 +534,25 @@ static int qcom_smp2p_claim_outbound_entry(struct qcom_smp2p *smp2p,
 					   struct smp2p_entry *entry)
 {
 	struct smp2p_smem_item *out = smp2p->out;
-	char buf[SMP2P_MAX_ENTRY_NAME] = {};
+	unsigned int i;
 
-	if (out->valid_entries >= SMP2P_MAX_ENTRY) {
+	for (i = 0; i < out->valid_entries; i++)
+		if (!strncmp(out->entries[i].name, entry->name, SMP2P_MAX_ENTRY_NAME))
+			goto found;
+
+	if (i >= out->total_entries || i >= SMP2P_MAX_ENTRY) {
 		dev_err(smp2p->dev, "too many outbound entries\n");
 		return -EINVAL;
 	}
 
-	/* Allocate an entry from the smem item */
-	strscpy(buf, entry->name, SMP2P_MAX_ENTRY_NAME);
-	memcpy(out->entries[out->valid_entries].name, buf, SMP2P_MAX_ENTRY_NAME);
-
-	/* Make the logical entry reference the physical value */
-	entry->value = (u32 __iomem *)&out->entries[out->valid_entries].value;
-
+	strscpy_pad(out->entries[i].name, entry->name);
+	out->entries[i].value = 0;
+	/* Publish the new entry only after its name and value are written. */
+	wmb();
 	out->valid_entries++;
+
+found:
+	entry->value = (u32 __iomem *)&out->entries[i].value;
 
 	return 0;
 }
@@ -574,11 +576,12 @@ static int qcom_smp2p_outbound_entry(struct qcom_smp2p *smp2p,
 	return 0;
 }
 
-static int qcom_smp2p_alloc_outbound_item(struct qcom_smp2p *smp2p)
+static int qcom_smp2p_alloc_outbound_item(struct qcom_smp2p *smp2p, bool reuse)
 {
 	struct smp2p_smem_item *out;
 	unsigned smem_id = smp2p->smem_items[SMP2P_OUTBOUND];
 	unsigned pid = smp2p->remote_pid;
+	size_t size;
 	u8 in_version;
 	int ret;
 
@@ -587,10 +590,31 @@ static int qcom_smp2p_alloc_outbound_item(struct qcom_smp2p *smp2p)
 		return dev_err_probe(smp2p->dev, ret,
 				     "unable to allocate local smp2p item\n");
 
-	out = qcom_smem_get(pid, smem_id, NULL);
+	out = qcom_smem_get(pid, smem_id, &size);
 	if (IS_ERR(out)) {
 		dev_err(smp2p->dev, "Unable to acquire local smp2p item\n");
 		return PTR_ERR(out);
+	}
+	if (size < sizeof(*out))
+		return dev_err_probe(smp2p->dev, -EINVAL, "local smp2p item is too small\n");
+
+	in_version = qcom_smp2p_in_version(smp2p);
+	if (in_version > MAX_VERSION) {
+		dev_err(smp2p->dev, "Unsupported smp2p version %d\n", in_version);
+		return -EINVAL;
+	}
+
+	if (reuse && ret == -EEXIST && in_version &&
+	    out->magic == SMP2P_MAGIC && out->version && out->version <= MAX_VERSION &&
+	    out->local_pid == smp2p->local_pid && out->remote_pid == smp2p->remote_pid &&
+	    out->total_entries <= (size - offsetof(struct smp2p_smem_item, entries)) /
+				  sizeof(out->entries[0]) &&
+	    out->valid_entries <= SMP2P_MAX_ENTRY &&
+	    out->valid_entries <= out->total_entries) {
+		/* Preserve the entries and restart acknowledgment set by firmware. */
+		smp2p->ssr_ack = !!(out->flags & BIT(SMP2P_FLAGS_RESTART_ACK_BIT));
+		smp2p->out = out;
+		return 0;
 	}
 
 	memset(out, 0, sizeof(*out));
@@ -601,12 +625,6 @@ static int qcom_smp2p_alloc_outbound_item(struct qcom_smp2p *smp2p)
 	out->valid_entries = 0;
 	out->features = SMP2P_ALL_FEATURES;
 
-	in_version = qcom_smp2p_in_version(smp2p);
-	if (in_version > MAX_VERSION) {
-		dev_err(smp2p->dev, "Unsupported smp2p version %d\n", in_version);
-		return -EINVAL;
-	}
-
 	/*
 	 * Make sure the rest of the header is written before we validate the
 	 * item by writing a valid version number.
@@ -616,8 +634,6 @@ static int qcom_smp2p_alloc_outbound_item(struct qcom_smp2p *smp2p)
 		out->version = in_version;
 	else
 		out->version = 2;
-
-	qcom_smp2p_kick(smp2p);
 
 	smp2p->out = out;
 
@@ -739,7 +755,7 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = qcom_smp2p_alloc_outbound_item(smp2p);
+	ret = qcom_smp2p_alloc_outbound_item(smp2p, true);
 	if (ret < 0)
 		return ret;
 
@@ -780,9 +796,8 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 
 	/* Check inbound entries in the case of early boot processor */
 	qcom_smp2p_start_in(smp2p);
-
-	/* Kick the outgoing edge after allocating entries */
-	qcom_smp2p_kick(smp2p);
+	if (smp2p->in && smp2p->in->version == smp2p->out->version)
+		qcom_smp2p_negotiate(smp2p);
 
 	ret = devm_request_threaded_irq(&pdev->dev, irq,
 					NULL, qcom_smp2p_intr,
@@ -790,6 +805,9 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 					NULL, (void *)smp2p);
 	if (ret)
 		return ret;
+
+	/* The response to our kick may arrive immediately. */
+	qcom_smp2p_kick(smp2p);
 
 	/*
 	 * Treat smp2p interrupt as wakeup source, but keep it disabled
@@ -835,13 +853,16 @@ static int qcom_smp2p_restore_noirq(struct device *dev)
 		entry->last_value = 0;
 	}
 
-	ret = qcom_smp2p_alloc_outbound_item(smp2p);
+	ret = qcom_smp2p_alloc_outbound_item(smp2p, false);
 	if (ret < 0)
 		return ret;
 
 	/* Entries were added at the head of the list, so walk it backwards. */
-	list_for_each_entry_reverse(entry, &smp2p->outbound, node)
-		qcom_smp2p_claim_outbound_entry(smp2p, entry);
+	list_for_each_entry_reverse(entry, &smp2p->outbound, node) {
+		ret = qcom_smp2p_claim_outbound_entry(smp2p, entry);
+		if (ret)
+			return ret;
+	}
 
 	qcom_smp2p_start_in(smp2p);
 	qcom_smp2p_kick(smp2p);
